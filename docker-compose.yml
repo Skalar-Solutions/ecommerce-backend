@@ -1,0 +1,19 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: satuklik-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: satuklik
+      POSTGRES_PASSWORD: satuklik_password
+      POSTGRES_DB: satuklik
+    ports:
+      - "5432:5432"
+    volumes:
+      - satuklik_pgdata_v2:/var/lib/postgresql/data
+
+volumes:
+  satuklik_pgdata_v2:
+    name: satuklik_pgdata_v2
