@@ -12,10 +12,7 @@ import (
 )
 
 func main() {
-	cfg, err := config.Load()
-	if err != nil {
-		log.Fatal("failed to load config:", err)
-	}
+	cfg := config.Load()
 
 	db, err := database.Connect(cfg)
 	if err != nil {

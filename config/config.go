@@ -22,7 +22,7 @@ type Config struct {
 
 // Load baca .env (kalau ada) lalu isi Config dari environment variable,
 // fallback ke default kalau env-nya kosong.
-func Load() (*Config, error) {
+func Load() *Config {
 	if err := godotenv.Load(); err != nil {
 		log.Println("No .env file found, using system OS environment variables")
 	}
@@ -36,7 +36,7 @@ func Load() (*Config, error) {
 		DBName:     getEnv("DB_NAME", "satuklik"),
 	}
 
-	return cfg, nil
+	return cfg
 }
 
 // DSN nyusun connection string Postgres dari Config ini.
