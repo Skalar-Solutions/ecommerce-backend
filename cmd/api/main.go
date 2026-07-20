@@ -2,13 +2,13 @@ package main
 
 import (
 	"log"
+	"net/http"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 
-	"satuklik-backend/internal/config"
-	deliveryhttp "satuklik-backend/internal/delivery/http"
-	"satuklik-backend/internal/repository"
+	"satuklik-backend/config"
+	"satuklik-backend/pkg/database"
 )
 
 func main() {
@@ -17,7 +17,7 @@ func main() {
 		log.Fatal("failed to load config:", err)
 	}
 
-	db, err := repository.NewPostgresConnection(cfg)
+	db, err := database.Connect(cfg)
 	if err != nil {
 		log.Fatal("failed to connect to database:", err)
 	}
@@ -27,7 +27,16 @@ func main() {
 	e.Use(middleware.Logger())
 	e.Use(middleware.Recover())
 
-	deliveryhttp.NewRouter(e, db)
+	e.GET("/ping", func(c echo.Context) error {
+		if err := db.Ping(); err != nil {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{
+				"message": "database not responding",
+			})
+		}
+		return c.JSON(http.StatusOK, map[string]string{
+			"message": "pong! server is running",
+		})
+	})
 
 	log.Printf("server starting on port %s", cfg.ServerPort)
 	e.Logger.Fatal(e.Start(":" + cfg.ServerPort))

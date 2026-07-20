@@ -40,10 +40,6 @@ func Load() (*Config, error) {
 }
 
 // DSN nyusun connection string Postgres dari Config ini.
-// sslmode di-hardcode "disable" karena target sekarang cuma lokal & Docker
-// Compose satu jaringan - begitu masuk ke deployment Biznet Gio NEO Lite
-// (dua VPS terpisah), ini kemungkinan perlu diubah, jadi jangan disamain
-// asumsinya nanti.
 func (c *Config) DSN() string {
 	return fmt.Sprintf(
 		"host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
