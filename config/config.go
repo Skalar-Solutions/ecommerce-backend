@@ -12,12 +12,19 @@ import (
 // Satu tempat baca env, bukan os.Getenv tersebar di banyak file.
 type Config struct {
 	ServerPort string
+	AppEnv     string
 
 	DBHost string
 	DBPort string
 	DBUser string
 	DBPass string
 	DBName string
+
+	GoogleClientID     string
+	GoogleClientSecret string
+	GoogleRedirectURL  string
+
+	JWTSecret string
 }
 
 // Load baca .env (kalau ada) lalu isi Config dari environment variable,
@@ -29,11 +36,19 @@ func Load() *Config {
 
 	cfg := &Config{
 		ServerPort: getEnv("SERVER_PORT", "8080"),
+		AppEnv: getEnv("APP_ENV", "development"),
+
 		DBHost:     getEnv("DB_HOST", "localhost"),
 		DBPort:     getEnv("DB_PORT", "5432"),
 		DBUser:     getEnv("DB_USER", "postgres"),
 		DBPass:     getEnv("DB_PASS", "postgres"),
 		DBName:     getEnv("DB_NAME", "satuklik"),
+
+		GoogleClientID:     getEnv("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
+		GoogleRedirectURL:  getEnv("GOOGLE_REDIRECT_URL", "http://localhost:8080/auth/google/callback"),
+
+		JWTSecret: getEnv("JWT_SECRET", ""),
 	}
 
 	return cfg
