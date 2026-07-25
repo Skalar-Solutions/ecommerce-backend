@@ -15,8 +15,8 @@ func (m *mockProvider) CreateInvoice(req payment.CreateInvoiceRequest) (string, 
 	return m.invoiceURL, nil
 }
 
-func (m *mockProvider) VerifyCallback(payload []byte, callbackToken string) (string, error) {
-	return "PAID", nil
+func (m *mockProvider) VerifyCallback(payload []byte, callbackToken string) (payment.WebhookResult, error) {
+	return payment.WebhookResult{}, nil
 }
 
 // processOrder mensimulasikan gimana nantinya order service manggil Provider —

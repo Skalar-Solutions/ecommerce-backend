@@ -9,6 +9,9 @@ import (
 
 	"satuklik-backend/config"
 	"satuklik-backend/domain/auth"
+	"satuklik-backend/domain/order"
+	"satuklik-backend/domain/payment"
+	"satuklik-backend/domain/product"
 	"satuklik-backend/domain/user"
 	"satuklik-backend/pkg/database"
 	
@@ -42,8 +45,13 @@ func main() {
 	userRepo := user.NewPostgresRepository(db)
 	authService := auth.NewService(cfg, userRepo)
 	authHandler := auth.NewHandler(authService, cfg.AppEnv == "production", cfg.FrontendURL)
-	auth.RegisterRoutes(e, authHandler)
-
+	auth.RegisterRoutes(e, authHandler, cfg.JWTSecret)
+	productRepo := product.NewPostgresRepository(db)
+	orderRepo := order.NewPostgresRepository(db)
+	xenditProvider := payment.NewXenditProvider(cfg.XenditSecretKey, cfg.XenditCallbackToken)
+	orderService := order.NewService(orderRepo, productRepo, xenditProvider)
+	orderHandler := order.NewHandler(orderService)
+	order.RegisterRoutes(e, orderHandler, cfg.JWTSecret)
 	adminGuard := appmiddleware.RequireRole(cfg.JWTSecret, "owner")
 
 	e.GET("/admin/products", func(c echo.Context) error {
