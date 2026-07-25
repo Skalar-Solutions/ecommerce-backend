@@ -41,7 +41,7 @@ func main() {
 
 	userRepo := user.NewPostgresRepository(db)
 	authService := auth.NewService(cfg, userRepo)
-	authHandler := auth.NewHandler(authService, cfg.AppEnv == "production")
+	authHandler := auth.NewHandler(authService, cfg.AppEnv == "production", cfg.FrontendURL)
 	auth.RegisterRoutes(e, authHandler)
 
 	adminGuard := appmiddleware.RequireRole(cfg.JWTSecret, "owner")

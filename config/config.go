@@ -13,6 +13,7 @@ import (
 type Config struct {
 	ServerPort string
 	AppEnv     string
+	FrontendURL string
 
 	DBHost string
 	DBPort string
@@ -23,6 +24,8 @@ type Config struct {
 	GoogleClientID     string
 	GoogleClientSecret string
 	GoogleRedirectURL  string
+	XenditSecretKey     string
+	XenditCallbackToken string
 
 	JWTSecret string
 }
@@ -37,6 +40,7 @@ func Load() *Config {
 	cfg := &Config{
 		ServerPort: getEnv("SERVER_PORT", "8080"),
 		AppEnv: getEnv("APP_ENV", "development"),
+		FrontendURL:		getEnv("FRONTEND_URL", "http://localhost:3000"),
 
 		DBHost:     getEnv("DB_HOST", "localhost"),
 		DBPort:     getEnv("DB_PORT", "5432"),
@@ -47,6 +51,9 @@ func Load() *Config {
 		GoogleClientID:     getEnv("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
 		GoogleRedirectURL:  getEnv("GOOGLE_REDIRECT_URL", "http://localhost:8080/auth/google/callback"),
+		XenditSecretKey:     getEnv("XENDIT_SECRET_KEY", ""),
+		XenditCallbackToken: getEnv("XENDIT_CALLBACK_TOKEN", ""),
+		
 
 		JWTSecret: getEnv("JWT_SECRET", ""),
 	}

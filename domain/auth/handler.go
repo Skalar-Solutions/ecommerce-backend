@@ -2,43 +2,48 @@ package auth
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
 )
 
 type Handler struct {
-	service *Service
+	service      *Service
 	secureCookie bool
+	frontendURL  string
 }
 
-func NewHandler(service *Service, secureCookie bool) *Handler {
-	return &Handler{service: service, secureCookie: secureCookie}
+func NewHandler(service *Service, secureCookie bool, frontendURL string) *Handler {
+	return &Handler{service: service, secureCookie: secureCookie, frontendURL: frontendURL}
 }
 
 func (h *Handler) GoogleLogin(c echo.Context) error {
-	url := h.service.AuthCodeURL("state")
-	return c.Redirect(http.StatusTemporaryRedirect, url)
+	redirect := c.QueryParam("redirect")
+	url := h.service.AuthCodeURL(redirect)
+	return c.Redirect(http.StatusFound, url)
 }
 
 func (h *Handler) GoogleCallback(c echo.Context) error {
 	code := c.QueryParam("code")
+	state := c.QueryParam("state")
+
 	if code == "" {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "missing authorization code"})
+		return c.Redirect(http.StatusFound, h.frontendURL+"/?error=oauth_failed")
 	}
 
 	u, err := h.service.HandleCallback(c.Request().Context(), code)
 	if err != nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "google auth failed"})
+		return c.Redirect(http.StatusFound, h.frontendURL+"/?error=oauth_failed")
 	}
 
 	token, err := h.service.IssueToken(u)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "failed to issue session"})
+		return c.Redirect(http.StatusFound, h.frontendURL+"/?error=oauth_failed")
 	}
 
 	c.SetCookie(&http.Cookie{
-		Name:     "session_token",
+		Name:     "session",
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
@@ -47,8 +52,20 @@ func (h *Handler) GoogleCallback(c echo.Context) error {
 		Expires:  time.Now().Add(7 * 24 * time.Hour),
 	})
 
-	return c.JSON(http.StatusOK, map[string]interface{}{
-		"email": u.Email,
-		"role":  u.Role,
-	})
+	return c.Redirect(http.StatusFound, h.frontendURL+resolveRedirect(state, string(u.Role)))
+}
+
+// resolveRedirect nentuin path FE tujuan setelah login. Kalau ada `requested`
+// (dari state) dan role-nya cocok, honor itu. Kalau nggak ada atau role nggak
+// cocok (misal customer minta redirect ke /admin/*), fallback ke default per role.
+func resolveRedirect(requested, role string) string {
+	if requested != "" {
+		if !(strings.HasPrefix(requested, "/admin") && role != "owner") {
+			return requested
+		}
+	}
+	if role == "owner" {
+		return "/admin/products"
+	}
+	return "/"
 }
