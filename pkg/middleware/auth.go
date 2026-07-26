@@ -9,12 +9,12 @@ import (
 	"satuklik-backend/pkg/token"
 )
 
-// RequireRole balikin Echo middleware yang mastiin request punya JWT valid
-// di cookie "session_token" DAN role-nya sesuai salah satu dari allowedRoles.
+/// RequireRole balikin Echo middleware yang mastiin request punya JWT valid
+// di cookie "session" DAN role-nya sesuai salah satu dari allowedRoles.
 func RequireRole(jwtSecret string, allowedRoles ...string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			cookie, err := c.Cookie("session_token")
+			cookie, err := c.Cookie("session")
 			if err != nil || cookie.Value == "" {
 				return c.JSON(http.StatusUnauthorized, map[string]string{"message": "missing session"})
 			}
