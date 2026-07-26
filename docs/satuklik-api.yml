@@ -1,0 +1,790 @@
+openapi: 3.0.3
+info:
+  title: Satuklik API Contract
+  description: >
+    Kontrak API bareng Backend & Frontend untuk Satuklik E-Commerce MVP.
+    Source of truth sebelum FE connect ke API sungguhan. Disusun berdasarkan
+    PRD Satuklik v1.0 (11 Juli 2026).
+
+
+    Catatan desain penting:
+
+    - `payment_status` dan `fulfillment_status` adalah 2 kolom terpisah di
+    tabel orders. `payment_status` cuma diubah lewat webhook Xendit.
+    `fulfillment_status` cuma diubah lewat Admin Dashboard (Owner). Jangan
+    digabung jadi satu enum.
+
+    - Auth pakai JWT di httpOnly cookie (nama cookie: `session`). Tidak ada
+    local password, satu-satunya jalan masuk adalah Google OAuth.
+
+    - Role cuma 2 nilai: `customer` | `owner`. Bukan permission matrix.
+  version: 1.0.0
+servers:
+  - url: https://api.satuklik.id
+    description: Production
+  - url: https://staging-api.satuklik.id
+    description: Staging
+
+tags:
+  - name: Auth
+  - name: Products (Customer)
+  - name: Products (Admin)
+  - name: Orders (Customer)
+  - name: Orders (Admin)
+  - name: Webhook
+
+security:
+  - cookieAuth: []
+
+paths:
+  # ============================================================
+  # AUTH
+  # ============================================================
+  /auth/google/login:
+    get:
+      tags: [Auth]
+      summary: Redirect ke Google OAuth consent screen
+      description: >
+        Dipicu saat customer klik "Beli Sekarang" tanpa login, atau owner klik
+        "Login" di /admin. Query param `redirect` opsional dipakai buat
+        nyimpen halaman tujuan setelah login sukses (di-passing lewat OAuth
+        `state`, bukan disimpan di session server, biar stateless).
+      security: []
+      parameters:
+        - name: redirect
+          in: query
+          required: false
+          description: >
+            Path FE tujuan setelah login berhasil, contoh `/checkout`. Kalau
+            kosong, default redirect sesuai role (customer → `/`, owner →
+            `/admin/products`).
+          schema:
+            type: string
+            example: /checkout
+      responses:
+        '302':
+          description: Redirect ke accounts.google.com/o/oauth2/v2/auth
+
+  /auth/google/callback:
+    get:
+      tags: [Auth]
+      summary: Terima authorization code dari Google, set JWT cookie
+      description: >
+        BE tukar `code` ke access token, ambil email dari Google, cek/create
+        user di tabel users (role default `customer`, kecuali email sudah
+        di-seed manual sebagai `owner`). Issue JWT, set sebagai httpOnly
+        cookie, lalu redirect ke FE.
+
+
+        Redirect target: kalau ada `state` (dari `redirect` param di
+        `/auth/google/login`) dan role user cocok buat akses path itu, redirect
+        ke situ. Kalau nggak ada atau nggak cocok, fallback: customer → `/`,
+        owner → `/admin/products`.
+
+
+        Kalau user menolak consent atau exchange code gagal, redirect ke FE
+        dengan `?error=oauth_failed` (bukan JSON error, karena ini alur
+        redirect browser).
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          description: Nilai `redirect` yang di-passing dari /auth/google/login
+          schema:
+            type: string
+      responses:
+        '302':
+          description: >
+            Redirect ke FE (dengan Set-Cookie: session=<jwt>; HttpOnly;
+            Secure; SameSite=Lax) atau ke `?error=oauth_failed` kalau gagal.
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Cek status login user saat ini
+      description: >
+        Dipanggil FE di awal load halaman yang butuh tau status auth (PDP,
+        /admin/*). JWT ada di httpOnly cookie sehingga nggak bisa di-decode
+        langsung dari client.
+      responses:
+        '200':
+          description: Cookie valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout, clear JWT cookie
+      description: Set cookie `session` expired (Max-Age=0) di response header.
+      responses:
+        '204':
+          description: Logout berhasil, cookie di-clear
+
+  # ============================================================
+  # PRODUCTS - CUSTOMER (read only, no auth)
+  # ============================================================
+  /products:
+    get:
+      tags: [Products (Customer)]
+      summary: List produk (grid, tanpa login)
+      security: []
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: >
+            Opsional. PRD minta "tanpa pagination kompleks" — infinite
+            scroll/pagination sederhana cukup. Kalau nggak dikirim, BE return
+            semua produk (katalog dummy, skala kecil).
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 20
+      responses:
+        '200':
+          description: List produk
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProductListItem'
+
+  /products/{product_id}:
+    get:
+      tags: [Products (Customer)]
+      summary: Detail produk (tanpa login)
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '200':
+          description: Detail produk
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================
+  # PRODUCTS - ADMIN (role: owner)
+  # ============================================================
+  /admin/products:
+    get:
+      tags: [Products (Admin)]
+      summary: List produk — field lengkap (role owner)
+      description: >
+        Return objek produk LENGKAP (termasuk `description` dan `image_url`,
+        bukan cuma `stock_qty`), karena FE pakai response ini juga buat
+        prefill form Edit — nggak ada endpoint `GET /admin/products/:id`
+        terpisah di MVP ini.
+      x-required-role: owner
+      responses:
+        '200':
+          description: List produk lengkap
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AdminProduct'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Products (Admin)]
+      summary: Create produk (role owner)
+      x-required-role: owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductWriteRequest'
+      responses:
+        '201':
+          description: Produk berhasil dibuat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminProduct'
+        '400':
+          description: >
+            Validation error. Termasuk kasus `image_url` tidak sesuai format
+            (harus `https://` dan berakhiran .jpg/.jpeg/.png/.webp) — pesan
+            error: "Format URL gambar tidak valid...".
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/products/{product_id}:
+    put:
+      tags: [Products (Admin)]
+      summary: Update produk (role owner)
+      x-required-role: owner
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductWriteRequest'
+      responses:
+        '200':
+          description: Produk berhasil diupdate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminProduct'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Products (Admin)]
+      summary: Hapus produk (role owner)
+      description: >
+        FE wajib nampilin modal konfirmasi ("Yakin hapus?") sebelum call
+        endpoint ini — itu tanggung jawab FE, bukan BE.
+      x-required-role: owner
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '204':
+          description: Produk berhasil dihapus
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================
+  # ORDERS - CUSTOMER (auth required, any logged-in role)
+  # ============================================================
+  /orders:
+    post:
+      tags: [Orders (Customer)]
+      summary: Create order + trigger Xendit create-invoice
+      description: >
+        Wajib login (cookie JWT valid). `email` diambil dari JWT/profil
+        Google yang login, BUKAN dari body — field ini read-only di FE.
+
+
+        Alur BE: (1) validasi `qty` <= `stock_qty` produk terkait, (2) buat
+        order dengan `payment_status = pending` di DB, generate `order_id`
+        format `ORD-{timestamp}-{random}`, (3) call Xendit Invoice API
+        dengan `external_id = order_id`, `amount = price * qty`,
+        `payer_email`, (4) simpan `invoice_url` dari response Xendit, (5)
+        return ke FE.
+
+
+        Checkout ini per-transaksi tunggal (1 produk per order) — nggak ada
+        cart, sesuai keputusan One-Page Checkout di PRD.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderCreateRequest'
+      responses:
+        '201':
+          description: Order dibuat, invoice Xendit berhasil di-generate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderCreateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: product_id tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Stok tidak cukup untuk qty yang diminta
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /orders/{order_id}:
+    get:
+      tags: [Orders (Customer)]
+      summary: Detail order untuk Order Confirmation Page
+      description: >
+        Wajib login. Response cuma boleh diakses oleh: (a) customer pemilik
+        order (email di JWT match `payer_email` order), atau (b) role
+        `owner`. Selain itu 403 — order berisi PII (alamat, no. HP), jangan
+        bisa ditebak lewat order_id doang.
+
+
+        Kalau `payment_status` masih `pending` saat halaman dibuka, FE
+        tampilkan pesan "menunggu konfirmasi pembayaran", BUKAN treat
+        sebagai error.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      responses:
+        '200':
+          description: Detail order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetailCustomer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================
+  # ORDERS - ADMIN (role: owner)
+  # ============================================================
+  /admin/orders:
+    get:
+      tags: [Orders (Admin)]
+      summary: List semua order (role owner)
+      description: Diurutkan terbaru di atas (`created_at` DESC).
+      x-required-role: owner
+      responses:
+        '200':
+          description: List order
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AdminOrderListItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/orders/{order_id}/status:
+    patch:
+      tags: [Orders (Admin)]
+      summary: Update fulfillment_status (role owner)
+      description: >
+        Cuma update `fulfillment_status`. `payment_status` di endpoint ini
+        READ-ONLY — cuma webhook Xendit yang boleh ubah `payment_status`.
+        MVP nggak enforce urutan transisi status (pending → diproses →
+        selesai) di BE; Owner bebas pilih status apapun dari dropdown. Kalau
+        butuh strict state-machine, itu perlu didiskusikan ulang — belum ada
+        di scope PRD ini.
+      x-required-role: owner
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FulfillmentStatusUpdateRequest'
+      responses:
+        '200':
+          description: Status berhasil diupdate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOrderListItem'
+        '400':
+          description: fulfillment_status bukan salah satu dari pending|diproses|selesai
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ============================================================
+  # WEBHOOK
+  # ============================================================
+  /webhooks/xendit:
+    post:
+      tags: [Webhook]
+      summary: Callback dari Xendit saat status invoice berubah
+      description: >
+        Verifikasi header `X-CALLBACK-TOKEN` dulu sebelum proses apapun —
+        kalau nggak match, return 401 dan JANGAN update apapun.
+
+
+        Mapping status Xendit → `payment_status` internal:
+        `PAID` → `paid`, `EXPIRED` → `failed`, `PENDING` → tetap `pending`.
+
+
+        Idempotency wajib: webhook bisa terpanggil lebih dari sekali untuk
+        event yang sama (retry dari Xendit). Kalau `payment_status` sudah
+        `paid`, jangan trigger ulang email notifikasi di panggilan
+        berikutnya — cek dulu apakah ini transisi PERTAMA ke `paid`.
+
+
+        BE harus respond cepat (< 5 detik, idealnya sinkron simple update)
+        dan return 200 supaya Xendit nggak retry terus-terusan.
+      security: []
+      parameters:
+        - name: X-CALLBACK-TOKEN
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/XenditWebhookPayload'
+      responses:
+        '200':
+          description: Webhook diterima & diproses
+        '401':
+          description: X-CALLBACK-TOKEN tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: external_id tidak match order manapun
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: session
+      description: JWT httpOnly cookie, di-set setelah login Google OAuth berhasil.
+
+  parameters:
+    ProductId:
+      name: product_id
+      in: path
+      required: true
+      schema:
+        type: string
+    OrderId:
+      name: order_id
+      in: path
+      required: true
+      schema:
+        type: string
+        example: ORD-1752739200-x8f2
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Belum login / cookie invalid atau expired
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Login tapi role nggak sesuai (misal customer akses endpoint owner)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource tidak ditemukan
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              example: Format URL gambar tidak valid. Harus https:// dan berakhiran .jpg/.jpeg/.png/.webp
+
+    Role:
+      type: string
+      enum: [customer, owner]
+
+    User:
+      type: object
+      required: [email, role]
+      properties:
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/Role'
+
+    ProductListItem:
+      type: object
+      required: [product_id, thumbnail_url, name, price]
+      properties:
+        product_id:
+          type: string
+        thumbnail_url:
+          type: string
+          format: uri
+        name:
+          type: string
+        price:
+          type: number
+
+    ProductDetail:
+      type: object
+      required: [product_id, images, name, price, description, stock_qty]
+      properties:
+        product_id:
+          type: string
+        images:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: uri
+        name:
+          type: string
+        price:
+          type: number
+        description:
+          type: string
+        stock_qty:
+          type: integer
+          minimum: 0
+
+    AdminProduct:
+      type: object
+      required: [product_id, name, price, description, stock_qty, image_url]
+      properties:
+        product_id:
+          type: string
+        name:
+          type: string
+        price:
+          type: number
+        description:
+          type: string
+        stock_qty:
+          type: integer
+          minimum: 0
+        image_url:
+          type: string
+          format: uri
+          nullable: true
+          description: Null/kosong = pakai placeholder default di sisi customer.
+
+    ProductWriteRequest:
+      type: object
+      required: [name, price, description, stock_qty]
+      properties:
+        name:
+          type: string
+        price:
+          type: number
+          minimum: 0
+        description:
+          type: string
+        stock_qty:
+          type: integer
+          minimum: 0
+        image_url:
+          type: string
+          nullable: true
+          pattern: '^https://.*\.(jpg|jpeg|png|webp)$'
+          description: >
+            Opsional. Kalau diisi, WAJIB https:// dan berakhiran
+            .jpg/.jpeg/.png/.webp — kalau nggak, 400 dengan pesan "Format
+            URL gambar tidak valid...". Kalau kosong, FE customer pakai
+            placeholder default.
+
+    OrderCreateRequest:
+      type: object
+      required: [product_id, qty, full_name, phone_number, shipping_address, city, postal_code]
+      properties:
+        product_id:
+          type: string
+        qty:
+          type: integer
+          minimum: 1
+          description: Divalidasi BE terhadap stock_qty produk. 409 kalau melebihi stok.
+        full_name:
+          type: string
+        phone_number:
+          type: string
+        shipping_address:
+          type: string
+        city:
+          type: string
+        postal_code:
+          type: string
+
+    OrderCreateResponse:
+      type: object
+      required: [order_id, invoice_url]
+      properties:
+        order_id:
+          type: string
+          example: ORD-1752739200-x8f2
+        invoice_url:
+          type: string
+          format: uri
+
+    OrderSummaryItem:
+      type: object
+      required: [name, price, qty, subtotal]
+      properties:
+        name:
+          type: string
+        price:
+          type: number
+        qty:
+          type: integer
+        subtotal:
+          type: number
+
+    ShippingInfo:
+      type: object
+      required: [email, full_name, phone_number, shipping_address, city, postal_code]
+      properties:
+        email:
+          type: string
+          format: email
+        full_name:
+          type: string
+        phone_number:
+          type: string
+        shipping_address:
+          type: string
+        city:
+          type: string
+        postal_code:
+          type: string
+
+    OrderSummary:
+      type: object
+      required: [items, shipping_info]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderSummaryItem'
+        shipping_info:
+          $ref: '#/components/schemas/ShippingInfo'
+
+    PaymentStatus:
+      type: string
+      enum: [pending, paid, failed]
+      description: >
+        Cuma diubah lewat webhook Xendit (POST /webhooks/xendit). Mapping:
+        Xendit PAID → paid, EXPIRED → failed, PENDING → pending.
+
+    FulfillmentStatus:
+      type: string
+      enum: [pending, diproses, selesai]
+      description: Cuma diubah lewat Admin Dashboard (PATCH /admin/orders/:order_id/status).
+
+    OrderDetailCustomer:
+      type: object
+      required: [order_id, payment_status, order_summary]
+      properties:
+        order_id:
+          type: string
+        payment_status:
+          $ref: '#/components/schemas/PaymentStatus'
+        order_summary:
+          $ref: '#/components/schemas/OrderSummary'
+
+    AdminOrderListItem:
+      type: object
+      required: [order_id, customer_name, total, payment_status, fulfillment_status, created_at]
+      properties:
+        order_id:
+          type: string
+        customer_name:
+          type: string
+        total:
+          type: number
+        payment_status:
+          $ref: '#/components/schemas/PaymentStatus'
+        fulfillment_status:
+          $ref: '#/components/schemas/FulfillmentStatus'
+        created_at:
+          type: string
+          format: date-time
+
+    FulfillmentStatusUpdateRequest:
+      type: object
+      required: [fulfillment_status]
+      properties:
+        fulfillment_status:
+          $ref: '#/components/schemas/FulfillmentStatus'
+
+    XenditWebhookPayload:
+      type: object
+      required: [external_id, status]
+      properties:
+        external_id:
+          type: string
+          description: Match ke order_id di sistem kita.
+        status:
+          type: string
+          enum: [PAID, PENDING, EXPIRED]
+        payment_method:
+          type: string
+          nullable: true
+        paid_amount:
+          type: number
+          nullable: true
+      description: >
+        Subset field yang dipakai dari payload Xendit Invoice callback.
+        Field lain dari payload asli boleh masuk tapi diabaikan BE.
