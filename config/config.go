@@ -40,7 +40,7 @@ func Load() *Config {
 	cfg := &Config{
 		ServerPort: getEnv("SERVER_PORT", "8080"),
 		AppEnv: getEnv("APP_ENV", "development"),
-		FrontendURL:		getEnv("FRONTEND_URL", "http://localhost:3000"),
+		FrontendURL:		getEnv("FRONTEND_URL", "http://localhost:5173"),
 
 		DBHost:     getEnv("DB_HOST", "localhost"),
 		DBPort:     getEnv("DB_PORT", "5432"),

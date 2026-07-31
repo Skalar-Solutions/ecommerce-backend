@@ -25,6 +25,7 @@ func (p *XenditProvider) CreateInvoice(req CreateInvoiceRequest) (string, error)
 	createReq := *invoice.NewCreateInvoiceRequest(req.ExternalID, req.Amount)
 	createReq.SetPayerEmail(req.PayerEmail)
 	createReq.SetDescription(req.Description)
+	createReq.SetShouldSendEmail(true) // SKA-67: kirim email notifikasi ke customer (link invoice & konfirmasi lunas)
 
 	resp, _, err := p.client.InvoiceApi.CreateInvoice(context.Background()).
 		CreateInvoiceRequest(createReq).

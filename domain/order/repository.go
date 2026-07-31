@@ -12,6 +12,8 @@ type Repository interface {
 	GetByID(orderID string) (*Order, error)
 	UpdateInvoiceURL(orderID, invoiceURL string) error
 	UpdatePaymentStatus(orderID string, status PaymentStatus) error
+	ListAll() ([]Order, error)
+	UpdateFulfillmentStatus(orderID string, status FulfillmentStatus) error
 }
 
 type postgresRepository struct {
@@ -23,39 +25,74 @@ func NewPostgresRepository(db *sql.DB) Repository {
 }
 
 func (r *postgresRepository) Create(o *Order) error {
-	return r.db.QueryRow(`
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err := tx.QueryRow(`
 		INSERT INTO orders (
-			order_id, product_id, product_name, unit_price, qty, subtotal,
-			payer_email, full_name, phone_number, shipping_address, city, postal_code,
-			payment_status, fulfillment_status
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			order_id, total, payer_email, full_name, phone_number,
+			shipping_address, city, postal_code, payment_status, fulfillment_status
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		RETURNING created_at, updated_at
 	`,
-		o.OrderID, o.ProductID, o.ProductName, o.UnitPrice, o.Qty, o.Subtotal,
-		o.PayerEmail, o.FullName, o.PhoneNumber, o.ShippingAddress, o.City, o.PostalCode,
-		o.PaymentStatus, o.FulfillmentStatus,
-	).Scan(&o.CreatedAt, &o.UpdatedAt)
+		o.OrderID, o.Total, o.PayerEmail, o.FullName, o.PhoneNumber,
+		o.ShippingAddress, o.City, o.PostalCode, o.PaymentStatus, o.FulfillmentStatus,
+	).Scan(&o.CreatedAt, &o.UpdatedAt); err != nil {
+		return err
+	}
+
+	for _, item := range o.Items {
+		if _, err := tx.Exec(`
+			INSERT INTO order_items (order_id, product_id, product_name, unit_price, qty, subtotal)
+			VALUES ($1,$2,$3,$4,$5,$6)
+		`, o.OrderID, item.ProductID, item.ProductName, item.UnitPrice, item.Qty, item.Subtotal); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (r *postgresRepository) GetByID(orderID string) (*Order, error) {
+	var o Order
 	row := r.db.QueryRow(`
-		SELECT order_id, product_id, product_name, unit_price, qty, subtotal,
-			payer_email, full_name, phone_number, shipping_address, city, postal_code,
-			payment_status, fulfillment_status, invoice_url, paid_at, created_at, updated_at
+		SELECT order_id, total, payer_email, full_name, phone_number, shipping_address,
+			city, postal_code, payment_status, fulfillment_status, invoice_url, paid_at,
+			created_at, updated_at
 		FROM orders WHERE order_id = $1
 	`, orderID)
 
-	var o Order
 	if err := row.Scan(
-		&o.OrderID, &o.ProductID, &o.ProductName, &o.UnitPrice, &o.Qty, &o.Subtotal,
-		&o.PayerEmail, &o.FullName, &o.PhoneNumber, &o.ShippingAddress, &o.City, &o.PostalCode,
-		&o.PaymentStatus, &o.FulfillmentStatus, &o.InvoiceURL, &o.PaidAt, &o.CreatedAt, &o.UpdatedAt,
+		&o.OrderID, &o.Total, &o.PayerEmail, &o.FullName, &o.PhoneNumber, &o.ShippingAddress,
+		&o.City, &o.PostalCode, &o.PaymentStatus, &o.FulfillmentStatus, &o.InvoiceURL, &o.PaidAt,
+		&o.CreatedAt, &o.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
+
+	rows, err := r.db.Query(`
+		SELECT product_id, product_name, unit_price, qty, subtotal
+		FROM order_items WHERE order_id = $1 ORDER BY id
+	`, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var item Item
+		if err := rows.Scan(&item.ProductID, &item.ProductName, &item.UnitPrice, &item.Qty, &item.Subtotal); err != nil {
+			return nil, err
+		}
+		o.Items = append(o.Items, item)
+	}
+
 	return &o, nil
 }
 
@@ -76,18 +113,66 @@ func (r *postgresRepository) UpdatePaymentStatus(orderID string, status PaymentS
 	if err != nil {
 		return err
 	}
-
 	rows, err := result.RowsAffected()
 	if err != nil {
 		return err
 	}
 	if rows == 0 {
-		// Order gak ketemu, ATAU emang sengaja di-skip guard-nya (idempotent retry /
-		// anti-regresi dari status final ke status lain). Bedain dua kasus ini.
 		if _, err := r.GetByID(orderID); err != nil {
-			return err // ErrNotFound kalau order beneran gak ada
+			return err
 		}
-		// Order ada, update-nya di-skip - itu perilaku yang diharapkan, bukan error.
+	}
+	return nil
+}
+
+// ListAll buat GET /admin/orders (SKA-69) - list order lintas customer, terbaru
+// di atas. Sengaja nggak join order_items di sini karena AdminOrderListItem
+// nggak butuh detail item, cuma ringkasan (order_id, customer_name, total, dst).
+func (r *postgresRepository) ListAll() ([]Order, error) {
+	rows, err := r.db.Query(`
+		SELECT order_id, total, payer_email, full_name, phone_number, shipping_address,
+			city, postal_code, payment_status, fulfillment_status, invoice_url, paid_at,
+			created_at, updated_at
+		FROM orders ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var orders []Order
+	for rows.Next() {
+		var o Order
+		if err := rows.Scan(
+			&o.OrderID, &o.Total, &o.PayerEmail, &o.FullName, &o.PhoneNumber, &o.ShippingAddress,
+			&o.City, &o.PostalCode, &o.PaymentStatus, &o.FulfillmentStatus, &o.InvoiceURL, &o.PaidAt,
+			&o.CreatedAt, &o.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		orders = append(orders, o)
+	}
+	return orders, rows.Err()
+}
+
+// UpdateFulfillmentStatus (SKA-69) - cuma ubah fulfillment_status, sengaja
+// nggak nyentuh payment_status sama sekali (itu kolom terpisah, cuma diubah
+// webhook Xendit). MVP nggak enforce urutan transisi (pending -> diproses ->
+// selesai) - Owner bebas pilih status apapun dari dropdown, sesuai kontrak.
+func (r *postgresRepository) UpdateFulfillmentStatus(orderID string, status FulfillmentStatus) error {
+	result, err := r.db.Exec(`
+		UPDATE orders SET fulfillment_status = $1, updated_at = CURRENT_TIMESTAMP
+		WHERE order_id = $2
+	`, status, orderID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrNotFound
 	}
 	return nil
 }
