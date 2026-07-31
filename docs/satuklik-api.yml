@@ -308,9 +308,6 @@ paths:
         `payer_email`, (4) simpan `invoice_url` dari response Xendit, (5)
         return ke FE.
 
-
-        Checkout ini per-transaksi tunggal (1 produk per order) — nggak ada
-        cart, sesuai keputusan One-Page Checkout di PRD.
       requestBody:
         required: true
         content:
@@ -649,14 +646,21 @@ components:
 
     OrderCreateRequest:
       type: object
-      required: [product_id, qty, full_name, phone_number, shipping_address, city, postal_code]
+      required: [items, full_name, phone_number, shipping_address, city, postal_code]
       properties:
-        product_id:
-          type: string
-        qty:
-          type: integer
-          minimum: 1
-          description: Divalidasi BE terhadap stock_qty produk. 409 kalau melebihi stok.
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [product_id, qty]
+            properties:
+              product_id:
+                type: string
+              qty:
+                type: integer
+                minimum: 1
+                description: Divalidasi BE terhadap stock_qty produk. 409 kalau melebihi stok (all-or-nothing, seluruh order gagal kalau ada 1 item aja yang stoknya gak cukup).
         full_name:
           type: string
         phone_number:

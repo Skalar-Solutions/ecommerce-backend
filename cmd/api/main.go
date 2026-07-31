@@ -14,8 +14,6 @@ import (
 	"satuklik-backend/domain/product"
 	"satuklik-backend/domain/user"
 	"satuklik-backend/pkg/database"
-	
-	appmiddleware "satuklik-backend/pkg/middleware"
 )
 
 func main() {
@@ -30,7 +28,13 @@ func main() {
 	e := echo.New()
 	e.Use(middleware.Logger())
 	e.Use(middleware.Recover())
-
+	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
+	AllowOrigins:     []string{cfg.FrontendURL},
+	AllowCredentials: true,
+	AllowMethods:     []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
+	AllowHeaders:     []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept},
+	}))
+	
 	e.GET("/ping", func(c echo.Context) error {
 		if err := db.Ping(); err != nil {
 			return c.JSON(http.StatusServiceUnavailable, map[string]string{
@@ -47,20 +51,15 @@ func main() {
 	authHandler := auth.NewHandler(authService, cfg.AppEnv == "production", cfg.FrontendURL)
 	auth.RegisterRoutes(e, authHandler, cfg.JWTSecret)
 	productRepo := product.NewPostgresRepository(db)
+	productService := product.NewService(productRepo)
+	productHandler := product.NewHandler(productService)
+	product.RegisterRoutes(e, productHandler, cfg.JWTSecret)
+
 	orderRepo := order.NewPostgresRepository(db)
 	xenditProvider := payment.NewXenditProvider(cfg.XenditSecretKey, cfg.XenditCallbackToken)
 	orderService := order.NewService(orderRepo, productRepo, xenditProvider)
 	orderHandler := order.NewHandler(orderService)
 	order.RegisterRoutes(e, orderHandler, cfg.JWTSecret)
-	adminGuard := appmiddleware.RequireRole(cfg.JWTSecret, "owner")
-
-	e.GET("/admin/products", func(c echo.Context) error {
-		return c.JSON(http.StatusOK, map[string]string{"message": "products admin endpoint - belum diimplementasi"})
-	}, adminGuard)
-
-	e.GET("/admin/orders", func(c echo.Context) error {
-		return c.JSON(http.StatusOK, map[string]string{"message": "orders admin endpoint - belum diimplementasi"})
-	}, adminGuard)
 
 
 	log.Printf("server starting on port %s", cfg.ServerPort)

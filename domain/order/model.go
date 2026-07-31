@@ -15,13 +15,18 @@ const (
 	FulfillmentSelesai  FulfillmentStatus = "selesai"
 )
 
+type Item struct {
+	ProductID   int64
+	ProductName string
+	UnitPrice   float64
+	Qty         int
+	Subtotal    float64
+}
+
 type Order struct {
 	OrderID           string
-	ProductID         int64
-	ProductName       string
-	UnitPrice         float64
-	Qty               int
-	Subtotal          float64
+	Items             []Item
+	Total             float64
 	PayerEmail        string
 	FullName          string
 	PhoneNumber       string

@@ -43,6 +43,23 @@ func (f *fakeOrderRepo) UpdatePaymentStatus(id string, status order.PaymentStatu
 	return nil
 }
 
+func (f *fakeOrderRepo) ListAll() ([]order.Order, error) {
+	orders := make([]order.Order, 0, len(f.orders))
+	for _, o := range f.orders {
+		orders = append(orders, *o)
+	}
+	return orders, nil
+}
+
+func (f *fakeOrderRepo) UpdateFulfillmentStatus(id string, status order.FulfillmentStatus) error {
+	o, ok := f.orders[id]
+	if !ok {
+		return order.ErrNotFound
+	}
+	o.FulfillmentStatus = status
+	return nil
+}
+
 type fakeProvider struct {
 	validToken string
 	result     payment.WebhookResult
