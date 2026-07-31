@@ -20,6 +20,38 @@ Integrasi Xendit Invoice API di environment test mode, dibungkus lewat Provider 
 
 Konfigurasi baru: `XENDIT_SECRET_KEY`, `XENDIT_CALLBACK_TOKEN` di `.env` & `config/config.go`.
 
+### Order — Redesign Multi-Item Cart (SKA-52 gap, ditemuin pas SKA-22 udah "selesai")
+
+`POST /orders` awalnya (SKA-22) didesain per-transaksi tunggal (1 `product_id` + `qty` per order), sesuai draft ticket saat itu. FE ngasih tau eksplisit (referensi PRD v1.2 "Cart in MVP scope" + ticket SKA-52) bahwa Checkout harus bisa kirim semua item Cart sekaligus dalam satu order/invoice. Dicek ke `docs/satuklik-api.yml` — kontrak juga emang udah nyebut `order_items[]`, cuma implementasi + draft ticket awal yang ketinggalan.
+
+- **Schema**: migration baru `000003_multi_item_orders` — tabel `order_items` baru (one-to-many dari `orders`), data lama di-migrate masuk situ, kolom `product_id/product_name/unit_price/qty/subtotal` di `orders` didrop, diganti 1 kolom `total` (di-backfill dari SUM `order_items.subtotal`). `.down.sql` disediain tapi eksplisit lossy (rollback ambil 1 item pertama per order doang) — bukan buat dipakai di rollback data production real, cuma dev-safety-net.
+- **Request body `POST /orders`**: `product_id` + `qty` tunggal → `items: [{product_id, qty}, ...]` (array, min 1 item). Validasi stok & keberadaan produk sekarang jalan buat SEMUA item dulu sebelum nulis apapun ke DB (all-or-nothing) — kalau satu item gagal (stok kurang/produk nggak ada), seluruh order batal, nggak ada partial order kesimpen.
+- **Keputusan sadar — belum ada row locking**: validasi stok multi-item ini belum pake `SELECT ... FOR UPDATE`, jadi ada celah race condition kalau 2 checkout barengan ngerebutin stok terakhir yang sama. Diterima sebagai limitation di skala MVP, dicatat di sini biar keliatan pas nanti ada report double-sold.
+- Response `GET /orders/:order_id` — `order_summary.items` sekarang array (dulu single object).
+- `domain/order/webhook_test.go` (10 skenario) & `domain/payment/provider_test.go` nggak kesentuh perubahan ini — test double-nya cuma reference `OrderID`/`PaymentStatus`, bukan struktur item.
+
+### Product & Admin Endpoints — Live (SKA-68, SKA-69, gap Product Customer-Facing)
+
+FE ngetes SKA-52 dan nemu 4 endpoint yang belum ada/masih stub, ngeblok sisa ticket Sprint 2 (Product List, PDP, Admin Product Management, Admin Order Management). Dicek ke Linear: `admin/products` (SKA-68) dan `admin/orders` (SKA-69) udah ada tiketnya (assigned ke BE, status Todo) — tinggal dikerjain. `GET /products` publik ternyata **belum pernah ada tiketnya sama sekali** — gap perencanaan lagi, pola yang sama kayak `/auth/me` kemarin. Diputuskan langsung dikerjain tanpa bikin tiket baru dulu (SKA-52 udah ke-block, nunggu tiket baru cuma nambah delay).
+
+- **`GET /products`** (publik, tanpa login): list ringkas — `product_id`, `thumbnail_url`, `name`, `price`.
+- **`GET /products/:product_id`** (publik, tanpa login): detail — `product_id`, `images[]`, `name`, `price`, `description`, `stock_qty`.
+  - **Catatan gap kontrak vs schema DB**: `docs/satuklik-api.yml` minta field `images` (array, buat galeri foto), tapi tabel `products` (dari SKA-12) cuma punya 1 kolom `image_url`. Diselesaikan dengan bungkus `image_url` jadi array 1 elemen di response (`images: [image_url]`) — bentuk response tetep sesuai kontrak tanpa perlu migration baru buat multi-image. Kalau ke depan produk beneran butuh multi-foto, itu perlu tabel `product_images` terpisah — bukan scope MVP sekarang.
+  - Produk dengan `image_url = NULL` (belum diisi admin) di-fallback ke placeholder image di response, sesuai catatan kontrak "Null/kosong = pakai placeholder default di sisi customer."
+- **`GET/POST/PUT/DELETE /admin/products`** (role `owner`, SKA-68): CRUD penuh, `DELETE` hard delete. Validasi `image_url` (kalau diisi, wajib `https://` + berakhiran `.jpg/.jpeg/.png/.webp`) jalan di service layer (bukan DB constraint), sesuai catatan yang emang udah ada di komentar migration SKA-12 dari awal.
+- **`GET /admin/orders`** & **`PATCH /admin/orders/:order_id/status`** (role `owner`, SKA-69): list semua order (`created_at` DESC) dan update `fulfillment_status` doang — `payment_status` read-only di endpoint ini, cuma webhook Xendit yang boleh ubah. MVP sengaja nggak enforce urutan transisi status, Owner bebas pilih dari dropdown.
+- **Seed data produk** (`000004_seed_products`): tabel `products` sebelumnya 0 rows, gak ada yang bisa dites FE. Seed 6 produk contoh, salah satunya sengaja `stock_qty = 0` + `image_url = NULL` buat nge-test state "habis stok" dan "placeholder image" di FE.
+- `domain/product/service.go` ditambah (sebelumnya cuma ada `repository.go`) — nyamain pola arsitektur handler→service→repository yang udah dipakai `domain/order`, biar validasi (format `image_url`, field wajib) hidup di satu tempat yang testable, bukan nyebar di handler.
+- `SKA-67` ("Checkout Live — Order Creation & Payment Webhook") dicek juga — scope-nya ternyata sama persis kayak yang udah dibangun & PASS di SKA-22/23 (Payment Sandbox). Satu sub-scope yang sempet keliatan gap: success metric-nya nyebut "webhook update → email masuk", tapi gak ada kode pengiriman email sama sekali di `ProcessWebhook`. Dicek ke SDK Xendit (`CreateInvoiceRequest.ShouldSendEmail`, default gak pernah di-set eksplisit di `xendit_provider.go`) — dan **dikonfirmasi manual**: email notifikasi pembayaran beneran masuk ke `payer_email` otomatis dari sisi Xendit begitu invoice lunas, tanpa kode tambahan apapun di BE. SKA-67 dinyatakan selesai, nanti tinggal di-link/di-Done-in pas PR dibuka — bukan kerjaan baru.
+
+### CORS Middleware (laporan FE)
+
+FE report: request dari `http://localhost:5173` ke `/auth/me` di-block browser (`No 'Access-Control-Allow-Origin' header`) walau BE proses request-nya sukses (200) — khas symptom CORS header nggak ada sama sekali di response, browser yang nolak nerusin ke JS.
+
+- Tambah `middleware.CORSWithConfig` (Echo v4) di `cmd/api/main.go`, langsung setelah `middleware.Recover()`, sebelum semua route didaftarin.
+- `AllowOrigins` di-set eksplisit ke `cfg.FrontendURL` — **bukan** wildcard `*`, karena `AllowCredentials: true` (cookie session butuh ini) dan spec CORS nggak ngizinin wildcard origin dibarengin credentials.
+- `FrontendURL` default diganti dari `http://localhost:3000` ke **`http://localhost:5173`** (port asli Vite dev server FE).
+
 ### Auth Foundation — Perbaikan Alignment ke API Contract
 
 Setelah SKA-14 (Auth Foundation) selesai, ketauan implementasinya nyimpang dari `docs/satuklik-api.yml` yang udah lebih dulu ada (ditulis sebelum SKA-16/17 dikerjain, tapi nggak sempet di-cross-check pas itu). Diperbaiki:
@@ -94,3 +126,4 @@ Migration awal (`000001_init_schema.up.sql`, `000002_seed_owner.up.sql`) dari SK
 - Auth Foundation (SKA-14 + subtask SKA-15/16/17/18) sengaja **dipisah jadi branch & PR baru** (`danishhputra05/ska-14-backend-auth-foundation-google-oauth-jwt-role-middleware`), bukan ditumpuk ke branch SKA-10 — PR #35 udah settled dan di-review duluan, jadi scope-nya tetep bersih per parent ticket, nggak kebuka lagi buat re-review yang nggak perlu
 - Payment Sandbox (SKA-19 + subtask SKA-20/21/22/23) juga dipisah jadi branch sendiri (`danishhputra05/ska-19-backend-payment-sandbox-xendit-integration`), numpuk di atas branch SKA-14 (bukan `main`) karena masih depend ke kode SKA-14 yang belum di-merge — nanti PR-nya di-base ke branch SKA-14 dulu, baru di-retarget ke `main` setelah SKA-14 kelar direview
 - Ditemuin 2 gap perencanaan pas ngerjain SKA-16 dan SKA-22: endpoint `/auth/google/login`, `/auth/me`, `/auth/logout`, dan domain Product (baca-baca minimal) itu semua udah ada di `docs/satuklik-api.yml` tapi nggak pernah jadi subtask tersendiri di Linear. Ditangani langsung sebagai bagian dari scope tiket yang lagi jalan (bukan nunggu ticket baru dibikin), karena kalau enggak, endpoint yang udah didokumentasiin itu nggak akan pernah keimplementasi.
+- Gap ke-3 di pola yang sama: `POST /orders` single-item (SKA-22) ternyata udah nyimpang dari `docs/satuklik-api.yml` (yang emang udah nyebut `order_items[]`) sejak awal — kelewat karena draft ticket SKA-22 sendiri nulisnya single-item. Baru ketauan pas FE ngerjain SKA-52 dan nabrak mismatch ini. Pola berulang: kontrak API lebih otoritatif/akurat dari draft ticket, jadi cross-check ke `docs/satuklik-api.yml` sebelum mulai implementasi domain baru sekarang jadi kebiasaan standar, bukan langkah opsional.
